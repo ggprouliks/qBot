@@ -257,17 +257,23 @@ void Macro::recordAction(int frame, int button, bool player2, bool hold) {
 }
 
 void Macro::recordFrameFix(int frame, PlayerObject* p1, PlayerObject* p2) {
-    float p1Rotation = p1->getRotation();
-    float p2Rotation = p2->getRotation();
+    float p1Rotation = p1 ? p1->getRotation() : 0.f;
+    float p2Rotation = p2 ? p2->getRotation() : 0.f;
 
-    while (p1Rotation < 0 || p1Rotation > 360)
-        p1Rotation += p1Rotation < 0 ? 360.f : -360.f;
-    while (p2Rotation < 0 || p2Rotation > 360)
-        p2Rotation += p2Rotation < 0 ? 360.f : -360.f;
+    if (p1) {
+        while (p1Rotation < 0 || p1Rotation > 360)
+            p1Rotation += p1Rotation < 0 ? 360.f : -360.f;
+    }
+    if (p2) {
+        while (p2Rotation < 0 || p2Rotation > 360)
+            p2Rotation += p2Rotation < 0 ? 360.f : -360.f;
+    }
 
     gdr_legacy::FrameData p1Data;
-    p1Data.pos = p1->getPosition();
-    p1Data.rotation = p1Rotation;
+    if (p1) {
+        p1Data.pos = p1->getPosition();
+        p1Data.rotation = p1Rotation;
+    }
 
     gdr_legacy::FrameData p2Data;
     if (p2) {

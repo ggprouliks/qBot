@@ -465,17 +465,6 @@ class $modify(PauseLayer) {
     }
 };
 
-class $modify(PlayerObject) {
-    void removePendingCheckpoint() {
-        auto& g = Global::get();
-        auto* pl = PlayLayer::get();
-        if (pl && g.state != state::none)
-            return;
-
-        PlayerObject::removePendingCheckpoint();
-    }
-};
-
 class $modify(UILayer) {
     void onCheck(CCObject* sender) {
         auto* pl = PlayLayer::get();

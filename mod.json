@@ -4,10 +4,10 @@
                "win":  "2.2081"
            },
     "version":  "0.1.0",
-    "id":  "zxeroty.qbot",
+    "id":  "ggprouliks.qbot",
     "name":  "qBot",
     "developers":  [
-                       "Zxeroty"
+                       "GGProuLiks"
                    ],
     "description":  "qBot: a Windows-first Geometry Dash macro bot for 2.2081, based on xdBot by Zilko with Geode 5 port reference by slideglide.",
     "dependencies":  {
@@ -267,7 +267,7 @@
                                 ]
                   },
     "links":  {
-                  "source":  "https://github.com/Zxeroty/qBot",
+                  "source":  "https://github.com/GGProuLiks/qBot",
                   "community":  "https://discord.gg/w6yvdzVzBd"
               },
     "tags":  [

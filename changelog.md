@@ -1,5 +1,5 @@
 # qBot v0.1.0
-* Forked from xdBot into standalone `zxeroty.qbot` identity.
+* Forked from xdBot into standalone `ggprouliks.qbot` identity.
 * Target Geometry Dash 2.2081 and Geode 5.6.1.
 * Use Geode's built-in keybind settings instead of `geode.custom-keybinds`.
 * Save new macros as qBot while preserving legacy xdBot macro loading.
