@@ -1,0 +1,99 @@
+#pragma once
+
+#include "../includes.hpp"
+#include <Geode/ui/GeodeUI.hpp>
+
+#include "load_macro_layer.hpp"
+#include "macro_info_layer.hpp"
+#include "render_settings_layer.hpp"
+#include "save_macro_layer.hpp"
+
+enum InputType { None, Settings, Autosave, Speedhack, Seed, Respawn, Tps };
+
+struct RecordSetting {
+    std::string name;
+    std::string id;
+    InputType input;
+    float labelScale = 0.325f;
+    void (*callback)(CCMenuItemSpriteExtra*) = nullptr;
+    bool disabled = false;
+};
+
+const float ySettingPositions[6]{76.5f, 47.5f, 18.5f, -11.5f, -40.5f, -69.5f};
+
+class RecordLayer : public geode::Popup, public TextInputDelegate {
+  public:
+    CCMenuItemToggler* recording = nullptr;
+    CCMenuItemToggler* playing = nullptr;
+    CCMenuItemToggler* speedhackToggle = nullptr;
+    CCMenuItemToggler* trajectoryToggle = nullptr;
+    CCMenuItemToggler* noclipToggle = nullptr;
+    CCMenuItemToggler* frameStepperToggle = nullptr;
+    CCMenuItemToggler* renderToggle = nullptr;
+    CCMenuItemToggler* tpsToggle = nullptr;
+
+    CCLabelBMFont* actionsLabel = nullptr;
+    CCLabelBMFont* fpsLabel = nullptr;
+    CCLabelBMFont* warningLabel = nullptr;
+
+    CCSprite* warningSprite = nullptr;
+    NineSlice* tpsBg = nullptr;
+
+    CCMenuItemSpriteExtra* FPSLeft = nullptr;
+    CCMenuItemSpriteExtra* FPSRight = nullptr;
+
+    geode::TextInput* widthInput = nullptr;
+    geode::TextInput* heightInput = nullptr;
+    geode::TextInput* bitrateInput = nullptr;
+    geode::TextInput* fpsInput = nullptr;
+    geode::TextInput* codecInput = nullptr;
+    geode::TextInput* seedInput = nullptr;
+    geode::TextInput* speedhackInput = nullptr;
+    geode::TextInput* respawnInput = nullptr;
+    geode::TextInput* tpsInput = nullptr;
+
+    std::vector<CCNode*> nodes;
+    std::vector<CCSprite*> dots;
+
+    CCMenu* menu = nullptr;
+
+    Mod* mod = nullptr;
+
+    bool cursorWasHidden = false;
+
+  protected:
+    bool init() override;
+
+    ~RecordLayer() override {
+        Global::get().layer = nullptr;
+    }
+
+  public:
+    static std::string getTPSString();
+
+    STATIC_CREATE(RecordLayer)
+
+    virtual void onClose(cocos2d::CCObject*) override;
+
+    void textChanged(CCTextInputNode* node) override;
+
+    void checkSpeedhack();
+
+    static RecordLayer* openMenu(bool instant = false);
+
+    void updateDots();
+    void toggleRecording();
+    void togglePlaying();
+
+    void goToSettingsPage(int page);
+
+    void loadSetting(RecordSetting const& sett, float yPos);
+
+    void setToggleMember(CCMenuItemToggler* toggle, std::string id);
+
+    void toggleFPS(bool on);
+
+    void updateTPS();
+
+    void showKeybindsWarning();
+};

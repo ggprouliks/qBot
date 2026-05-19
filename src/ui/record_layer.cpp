@@ -1,0 +1,1200 @@
+#include "record_layer.hpp"
+#include "../gdr/gdr.hpp"
+#include "../global.hpp"
+#include "../hacks/coin_finder.hpp"
+#include "../hacks/show_trajectory.hpp"
+#include "autoclicker_settings_layer.hpp"
+#include "clickbot_layer.hpp"
+#include "game_ui.hpp"
+#include "macro_editor.hpp"
+#include "mirror_settings_layer.hpp"
+#include "noclip_settings_layer.hpp"
+#include "render_presets_layer.hpp"
+#include "trajectory_settings_layer.hpp"
+
+#include <Geode/modify/PauseLayer.hpp>
+#include <Geode/utils/web.hpp>
+
+const std::vector<std::vector<RecordSetting>> settings{
+    {
+        {"TPS Bypass:", "macro_tps_enabled", InputType::Tps, 0.4f},
+        {"Speedhack:", "macro_speedhack_enabled", InputType::Speedhack, 0.4f},
+        {"Seed:", "macro_seed_enabled", InputType::Seed, 0.4f},
+        {"Enable Noclip:",
+         "macro_noclip",
+         InputType::Settings,
+         0.325f,
+         [](CCMenuItemSpriteExtra*) {
+             NoclipSettingsLayer::create()->show();
+         }},
+        {"Show Trajectory:",
+         "macro_show_trajectory",
+         InputType::Settings,
+         0.325f,
+         [](CCMenuItemSpriteExtra*) {
+             TrajectorySettingsLayer::create()->show();
+         }},
+        {"Enable Frame Stepper:", "macro_frame_stepper", InputType::None},
+    },
+    {{"Instant respawn:", "macro_instant_respawn", InputType::None},
+     {"No death effect:", "macro_no_death_effect", InputType::None},
+     {"No respawn flash:", "macro_no_respawn_flash", InputType::None},
+     {"Enable Coin Finder:", "macro_coin_finder", InputType::None},
+     {"Enable Layout Mode:", "macro_layout_mode", InputType::None},
+     {"Auto Safe Mode:", "macro_auto_safe_mode", InputType::None}},
+    {
+#ifdef GEODE_IS_DESKTOP
+        {"Force cursor on open:", "menu_show_cursor", InputType::None},
+        {"Button on pause menu:", "menu_show_button", InputType::None},
+        {"Pause on open:", "menu_pause_on_open", InputType::None},
+#else
+        {"Always show buttons:", "macro_always_show_buttons", InputType::None},
+        {"Hide speedhack button:", "macro_hide_speedhack", InputType::None},
+        {"Hide Frame Stepper button:", "macro_hide_stepper", InputType::None, 0.3f},
+#endif
+        {"Hide labels on render:", "render_hide_labels", InputType::None},
+        {"Hide playing label:", "macro_hide_playing_label", InputType::None},
+        {"Hide recording label:", "macro_hide_recording_label", InputType::None}},
+    {{"Enable Clickbot:",
+      "clickbot_enabled",
+      InputType::Settings,
+      0.325f,
+      [](CCMenuItemSpriteExtra*) {
+          ClickbotLayer::create()->show();
+      }},
+     {"Enable Autoclicker:",
+      "autoclicker_enabled",
+      InputType::Settings,
+      0.3f,
+      [](CCMenuItemSpriteExtra*) {
+          AutoclickerLayer::create()->show();
+      }},
+     {"Always Practice Fixes:", "macro_always_practice_fixes", InputType::None},
+     {"Ignore inputs:", "macro_ignore_inputs", InputType::None},
+     {"Show Frame Label:", "macro_show_frame_label", InputType::None},
+     {"Speedhack Audio:", "macro_speedhack_audio", InputType::None}},
+    {{"Respawn Time:", "respawn_time_enabled", InputType::Respawn},
+     {"Input Mirror:",
+      "p2_input_mirror",
+      InputType::Settings,
+      0.325f,
+      [](CCMenuItemSpriteExtra*) {
+          MirrorSettingsLayer::create()->show();
+      }},
+     {"Disable Shaders:", "disable_shaders", InputType::None},
+     {"Instant Mirror Portal:", "instant_mirror_portal", InputType::None},
+     {"No Mirror Portal:", "no_mirror_portal", InputType::None},
+     {"Enable Auto Saving:", "macro_auto_save", InputType::Autosave}}};
+
+class $modify(PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+
+#ifdef GEODE_IS_DESKTOP
+        if (!Mod::get()->getSavedValue<bool>("menu_show_button"))
+            return;
+#endif
+
+        CCSprite* sprite = nullptr;
+
+        sprite = CCSprite::createWithSpriteFrameName("GJ_playBtn2_001.png");
+        sprite->setScale(0.35f);
+
+        CCMenuItemSpriteExtra* btn = CCMenuItemExt::createSpriteExtra(sprite, [](auto) {
+            RecordLayer::openMenu(Mod::get()->getSettingValue<bool>("open_menu_instant"));
+        });
+
+        if (!Loader::get()->isModLoaded("geode.node-ids")) {
+            CCMenu* menu = CCMenu::create();
+            menu->setID("button"_spr);
+            addChild(menu);
+            btn->setPosition({214, 88});
+            menu->addChild(btn);
+            return;
+        }
+
+        CCNode* menu = this->getChildByID("right-button-menu");
+        menu->addChild(btn);
+        menu->updateLayout();
+    }
+};
+
+$execute {
+    geode::listenForSettingChanges<int64_t>(
+        "frame_offset", +[](int64_t value) {
+            auto& g = Global::get();
+            g.frameOffset = value;
+
+            if (g.state == state::playing || g.state == state::recording) {
+                int frame = Global::getMacroFrame();
+                Macro::syncPlaybackStateToFrame(frame);
+                g.previousFrame = frame;
+                g.respawnFrame = frame;
+            }
+
+            if (g.layer) {
+                static_cast<RecordLayer*>(g.layer)->warningLabel->setString(
+                    ("WARNING: Currently recording / playing macros with a "
+                     "frame offset of " +
+                     geode::utils::numToString(value))
+                        .c_str());
+                static_cast<RecordLayer*>(g.layer)->warningLabel->setVisible(value != 0);
+                static_cast<RecordLayer*>(g.layer)->warningSprite->setVisible(value != 0);
+            }
+        });
+
+    geode::listenForSettingChanges<cocos2d::ccColor3B>(
+        "background_color", +[](cocos2d::ccColor3B value) {
+            auto& g = Global::get();
+            if (g.layer) {
+                CCArray* children = CCScene::get()->getChildren();
+                if (FLAlertLayer* layer = typeinfo_cast<FLAlertLayer*>(children->lastObject()))
+                    layer->keyBackClicked();
+
+                static_cast<RecordLayer*>(g.layer)->onClose(nullptr);
+                RecordLayer::openMenu(true);
+            }
+        });
+};
+
+RecordLayer* RecordLayer::openMenu(bool instant) {
+    auto& g = Global::get();
+    PlayLayer* pl = PlayLayer::get();
+    bool cursor = false;
+
+    CCArray* children = CCScene::get()->getChildren();
+    CCObject* child;
+
+    if (g.layer)
+        static_cast<RecordLayer*>(g.layer)->onClose(nullptr);
+
+    if (pl && g.mod->getSavedValue<bool>("menu_pause_on_open")) {
+        if (!pl->m_isPaused)
+            pl->pauseGame(false);
+    }
+#ifdef GEODE_IS_DESKTOP
+    else if (pl) {
+        bool value = g.mod->getSavedValue<bool>("menu_show_cursor");
+        auto gm = GameManager::sharedState();
+
+        if (gm->getGameVariable(GameVar::ShowCursor) != value) {
+            gm->setGameVariable(GameVar::ShowCursor, value);
+        }
+    }
+#endif
+
+    RecordLayer* layer = create();
+    layer->cursorWasHidden = cursor;
+    layer->m_noElasticity = instant || Global::get().speedhackEnabled;
+    layer->show();
+
+    g.layer = static_cast<geode::Popup*>(layer);
+
+    return layer;
+}
+
+void RecordLayer::checkSpeedhack() {
+    std::string speedhackValue = mod->getSavedValue<std::string>("macro_speedhack");
+
+    if (std::count(speedhackValue.begin(), speedhackValue.end(), '.') == 0)
+        speedhackValue += ".0";
+
+    if (speedhackValue.back() == '.')
+        speedhackValue += "0";
+
+    if (speedhackValue[0] == '0' && speedhackValue[1] != '.')
+        speedhackValue.erase(0, 1);
+
+    if (speedhackValue[0] == '.')
+        speedhackValue = "0" + speedhackValue;
+
+    mod->setSavedValue("macro_speedhack", speedhackValue);
+}
+
+void RecordLayer::onClose(CCObject*) {
+    checkSpeedhack();
+
+    PlayLayer* pl = PlayLayer::get();
+
+    if (cursorWasHidden && pl)
+        PlatformToolbox::hideCursor();
+
+    Global::get().layer = nullptr;
+
+    this->setKeypadEnabled(false);
+    this->setTouchEnabled(false);
+    this->removeFromParentAndCleanup(true);
+}
+
+static void setCheckpointVar(bool active) {
+    auto* gm = GameManager::sharedState();
+    PlayLayer* pl = PlayLayer::get();
+    if (!pl || !pl->m_isPlatformer)
+        return;
+    gm->setGameVariable(GameVar::DisableCheckpoints, active);
+}
+
+void RecordLayer::toggleRecording() {
+    auto& g = Global::get();
+
+    if (Global::hasIncompatibleMods() || Global::enabledIncompatibleGDSettings())
+        return recording->toggle(true);
+
+    if (g.state == state::playing)
+        playing->toggle(false);
+
+    bool wasNone = g.state == state::none;
+    g.state = g.state == state::recording ? state::none : state::recording;
+
+    if (g.state == state::recording) {
+        if (wasNone) {
+            g.savedDisableCheckpoints =
+                GameManager::sharedState()->getGameVariable(GameVar::DisableCheckpoints);
+            setCheckpointVar(true);
+        }
+
+        g.currentAction = 0;
+        g.currentFrameFix = 0;
+        g.restart = true;
+
+        PlayLayer* pl = PlayLayer::get();
+        if (pl) {
+            if (!pl->m_isPaused)
+                pl->pauseGame(false);
+        }
+    } else {
+        setCheckpointVar(g.savedDisableCheckpoints);
+    }
+
+    Interface::updateLabels();
+    Interface::updateButtons();
+    Macro::updateTPS();
+    this->updateTPS();
+
+    g.lastAutoSaveMS = asp::time::Instant::now();
+}
+
+void RecordLayer::togglePlaying() {
+    auto& g = Global::get();
+
+    if (Global::hasIncompatibleMods() || Global::enabledIncompatibleGDSettings())
+        return playing->toggle(true);
+
+    if (g.state == state::recording)
+        recording->toggle(false);
+
+    bool wasNone = g.state == state::none;
+    g.state = g.state == state::playing ? state::none : state::playing;
+
+    if (g.state == state::playing) {
+        if (wasNone) {
+            g.savedDisableCheckpoints =
+                GameManager::sharedState()->getGameVariable(GameVar::DisableCheckpoints);
+            setCheckpointVar(true);
+        }
+
+        g.currentAction = 0;
+        g.currentFrameFix = 0;
+
+        g.macro.xdBotMacro = Macro::isBotMacroName(g.macro.botInfo.name);
+        Macro::updateTPS();
+
+        PlayLayer* pl = PlayLayer::get();
+        PlayLayer* plScene = CCScene::get()->getChildByType<PlayLayer>(0);
+
+        if (pl && plScene) {
+            if (!pl->m_isPaused && !pl->m_levelEndAnimationStarted)
+                pl->m_isPlatformer ? pl->resetLevelFromStart() : pl->resetLevel();
+            else
+                g.restart = true;
+        }
+    } else {
+        setCheckpointVar(g.savedDisableCheckpoints);
+    }
+
+    Interface::updateLabels();
+    Interface::updateButtons();
+    Macro::updateTPS();
+    this->updateTPS();
+}
+
+void RecordLayer::toggleFPS(bool on) {
+    return;
+    float scaleSpr = -0.8, scaleBtn = -1;
+    int opacityBtn = 57, opacityLbl = 80;
+
+    if (on) {
+        return;
+        scaleSpr = 0.8;
+        scaleBtn = 1;
+        opacityBtn = 230;
+        opacityLbl = 255;
+    }
+
+    CCSprite* spr = CCSprite::createWithSpriteFrameName("edit_leftBtn_001.png");
+    spr->setScale(scaleSpr);
+    FPSLeft->setSprite(spr);
+    FPSLeft->setScale(scaleBtn);
+    FPSLeft->setOpacity(opacityBtn);
+
+    spr = CCSprite::createWithSpriteFrameName("edit_rightBtn_001.png");
+    spr->setScale(scaleSpr);
+    FPSRight->setSprite(spr);
+    FPSRight->setScale(scaleBtn);
+    FPSRight->setOpacity(opacityBtn);
+
+    fpsLabel->setOpacity(opacityLbl);
+}
+
+static CCTextInputNode* getRawInput(geode::TextInput* input) {
+    return input ? input->getInputNode() : nullptr;
+}
+
+void RecordLayer::textChanged(CCTextInputNode* node) {
+    if (!node)
+        return;
+
+    mod = Mod::get();
+
+    CCTextInputNode* seedRaw = getRawInput(seedInput);
+    CCTextInputNode* codecRaw = getRawInput(codecInput);
+    CCTextInputNode* widthRaw = getRawInput(widthInput);
+    CCTextInputNode* heightRaw = getRawInput(heightInput);
+    CCTextInputNode* bitrateRaw = getRawInput(bitrateInput);
+    CCTextInputNode* fpsRaw = getRawInput(fpsInput);
+    CCTextInputNode* respawnRaw = getRawInput(respawnInput);
+    CCTextInputNode* tpsRaw = getRawInput(tpsInput);
+    CCTextInputNode* speedhackRaw = getRawInput(speedhackInput);
+
+    if (node == seedRaw) {
+        if (auto num = numFromString<unsigned long long>(node->getString())) {
+            mod->setSavedValue("macro_seed", geode::utils::numToString(num.unwrap()));
+            return;
+        } else {
+            return node->setString(mod->getSavedValue<std::string>("macro_seed").c_str());
+        }
+    }
+
+    if (node == codecRaw)
+        mod->setSavedValue("render_codec", std::string(node->getString()));
+
+    if (widthRaw && std::string_view(widthRaw->getString()) != "" && node == widthRaw)
+        mod->setSavedValue("render_width2", std::string(node->getString()));
+
+    if (heightRaw && std::string_view(heightRaw->getString()) != "" && node == heightRaw)
+        mod->setSavedValue("render_height", std::string(node->getString()));
+
+    if (bitrateRaw && std::string_view(bitrateRaw->getString()) != "" && node == bitrateRaw)
+        mod->setSavedValue("render_bitrate", std::string(node->getString()));
+
+    if (fpsRaw && std::string_view(fpsRaw->getString()) != "" && node == fpsRaw) {
+        if (geode::utils::numFromString<int>(fpsRaw->getString()).unwrapOr(0) > 240)
+            return fpsRaw->setString(mod->getSavedValue<std::string>("render_fps").c_str());
+        mod->setSavedValue("render_fps", std::string(fpsRaw->getString()));
+    }
+
+    if (respawnRaw && node == respawnRaw) {
+        std::string str = respawnRaw->getString();
+        mod->setSavedValue("respawn_time", numFromString<double>(str).unwrapOr(0.5));
+    }
+
+    if (tpsRaw && node == tpsRaw) {
+        float value = geode::utils::numFromString<float>(tpsRaw->getString()).unwrapOr(0.f);
+        if (std::string_view(tpsRaw->getString()) != "" && value < 999999 && value >= 0.f) {
+            Global::get().setTps(value);
+            Global::get().leftOver = 0.f;
+        }
+    }
+
+    if (!speedhackRaw || node != speedhackRaw)
+        return;
+
+    if (std::string_view(speedhackRaw->getString()) != "" && node == speedhackRaw) {
+        std::string value = speedhackRaw->getString();
+
+        if (value == ".")
+            speedhackRaw->setString("0.");
+        else if (std::count(value.begin(), value.end(), '.') == 2 ||
+                 geode::utils::numFromString<float>(value).unwrapOr(0) > 10)
+            return speedhackRaw->setString(
+                mod->getSavedValue<std::string>("macro_speedhack").c_str());
+    }
+
+    if (std::string_view(speedhackRaw->getString()) != "")
+        mod->setSavedValue("macro_speedhack", std::string(speedhackRaw->getString()));
+}
+
+void RecordLayer::showKeybindsWarning() {
+    if (!mod->setSavedValue("opened_keybinds", true))
+        queueInMainThread([this] {
+            FLAlertLayer::create("Warning", "Scroll down to find qBot's keybinds", "OK")->show();
+        });
+}
+
+void RecordLayer::updateDots() {
+    for (int i = 0; i < dots.size(); i++) {
+        if (i == Global::get().currentPage) {
+            dots[i]->setScale(0.4);
+            dots[i]->setOpacity(255);
+        } else {
+            dots[i]->setScale(0.3f);
+            dots[i]->setOpacity(70);
+        }
+    }
+}
+
+static void applyBGStyle(geode::NineSlice* bg, float scale, cocos2d::CCSize contentSize) {
+    bg->setScale(scale);
+    bg->setColor({0, 0, 0});
+    bg->setOpacity(75);
+    bg->setContentSize(contentSize);
+}
+
+bool RecordLayer::init() {
+    if (!Popup::init(455, 271, Utils::getTexture().c_str()))
+        return false;
+    auto& g = Global::get();
+    mod = g.mod;
+
+    Utils::setBackgroundColor(m_bgSprite);
+
+    cocos2d::CCPoint offset =
+        (CCDirector::sharedDirector()->getWinSize() - m_mainLayer->getContentSize()) / 2;
+    m_mainLayer->setPosition(m_mainLayer->getPosition() - offset);
+    m_closeBtn->setPosition(m_closeBtn->getPosition() + offset);
+    m_bgSprite->setPosition(m_bgSprite->getPosition() + offset);
+
+    m_closeBtn->setPosition(m_closeBtn->getPosition() + ccp(-6.75, 6.75));
+    m_closeBtn->getNormalImage()->setScale(0.575f);
+
+    menu = CCMenu::create();
+    m_mainLayer->addChild(menu);
+
+    for (int i = 0; i < settings.size(); i++) {
+        CCSprite* dot = CCSprite::create("smallDot.png");
+        menu->addChild(dot);
+        dots.push_back(dot);
+    }
+
+    float spacing = 10.f;
+    float width = (dots.size() - 1) * spacing;
+    float center = 103 - (width / 2.0f);
+
+    for (int i = 0; i < dots.size(); ++i)
+        dots[i]->setPosition({center + i * spacing, 96.5f});
+
+    updateDots();
+
+    warningSprite = CCSprite::createWithSpriteFrameName("geode.loader/info-alert.png");
+    warningSprite->setScale(0.675f);
+    warningSprite->setPosition({82, 307});
+    m_mainLayer->addChild(warningSprite);
+
+    warningLabel = CCLabelBMFont::create(("WARNING: Currently recording / playing macros "
+                                          "with a frame offset of " +
+                                          geode::utils::numToString(g.frameOffset))
+                                             .c_str(),
+                                         "bigFont.fnt");
+    warningLabel->setAnchorPoint({0, 0.5});
+    warningLabel->setPosition({92, 307});
+    warningLabel->setScale(0.275f);
+    m_mainLayer->addChild(warningLabel);
+
+    warningSprite->setVisible(g.frameOffset != 0);
+    warningLabel->setVisible(g.frameOffset != 0);
+
+    CCLabelBMFont* versionLabel =
+        CCLabelBMFont::create(("qBot " + getModVersionString()).c_str(), "chatFont.fnt");
+    versionLabel->setOpacity(63);
+    versionLabel->setPosition(ccp(-217, -125));
+    versionLabel->setAnchorPoint({0, 0.5});
+    versionLabel->setScale(0.4f);
+    versionLabel->setSkewX(4);
+    menu->addChild(versionLabel);
+
+#ifdef GEODE_IS_WINDOWS
+    CCLabelBMFont* codecBtnLbl = CCLabelBMFont::create("?", "chatFont.fnt");
+    codecBtnLbl->setOpacity(148);
+    codecBtnLbl->setScale(0.65f);
+
+    CCMenuItemSpriteExtra* codecBtn = CCMenuItemExt::createSpriteExtra(codecBtnLbl, [](auto) {
+#ifdef GEODE_IS_ANDROID
+        FLAlertLayer::create("Codec", "GPU: h264_mediacodec\n CPU: libx264", "OK")->show();
+#endif
+#ifdef GEODE_IS_WINDOWS
+        FLAlertLayer::create("Codec",
+                             "<cr>AMD:</c> h264_amf\n<cg>NVIDIA:</c> h264_nvenc\n<cl>INTEL:</c> "
+                             "h264_qsv\nI don't know: libx264",
+                             "OK")
+            ->show();
+#endif
+    });
+    codecBtn->setPosition({-26, -49});
+    menu->addChild(codecBtn);
+#endif
+
+    NineSlice* bg = NineSlice::create("square02b_001.png", {0, 0, 80, 80});
+    bg->setScale(0.7f);
+    bg->setColor({0, 0, 0});
+    bg->setOpacity(75);
+    bg->setPosition(ccp(-212, 121));
+    bg->setAnchorPoint({0, 1});
+    bg->setContentSize({275, 151});
+    menu->addChild(bg);
+
+    bg = NineSlice::create("square02b_001.png", {0, 0, 80, 80});
+    bg->setScale(0.7f);
+    bg->setColor({0, 0, 0});
+    bg->setOpacity(75);
+    bg->setPosition(ccp(-212, 0));
+    bg->setAnchorPoint({0, 1});
+    bg->setContentSize({275, 169});
+    menu->addChild(bg);
+
+    bg = NineSlice::create("square02b_001.png", {0, 0, 80, 80});
+    bg->setScale(0.7f);
+    bg->setColor({0, 0, 0});
+    bg->setOpacity(75);
+    bg->setPosition(ccp(103, 2));
+    bg->setContentSize({313, 339});
+    menu->addChild(bg);
+
+    recording = CCMenuItemExt::createTogglerWithStandardSprites(1.f, [this](auto) {
+        toggleRecording();
+    });
+    recording->toggle(g.state == state::recording);
+
+    playing = CCMenuItemExt::createTogglerWithStandardSprites(1.f, [this](auto) {
+        togglePlaying();
+    });
+    playing->toggle(g.state == state::playing);
+
+    recording->setPosition(ccp(-161.5, 78));
+    recording->setScale(0.775);
+    playing->setPosition(ccp(-74.5, 78));
+    playing->setScale(0.775);
+
+    menu->addChild(recording);
+    menu->addChild(playing);
+
+    actionsLabel = CCLabelBMFont::create(
+        ("Actions: " + geode::utils::numToString(g.macro.inputs.size())).c_str(), "chatFont.fnt");
+    actionsLabel->limitLabelWidth(57.f, 0.6f, 0.01f);
+    actionsLabel->updateLabel();
+    actionsLabel->setAnchorPoint({0, 0.5});
+    actionsLabel->setOpacity(83);
+    actionsLabel->setPosition(ccp(-201, 110));
+    menu->addChild(actionsLabel);
+
+    CCLabelBMFont* lbl = CCLabelBMFont::create("Macro", "goldFont.fnt");
+    lbl->setPosition(ccp(-116.5, 112));
+    lbl->setScale(0.575f);
+    menu->addChild(lbl);
+
+    lbl = CCLabelBMFont::create("Render", "goldFont.fnt");
+    lbl->setScale(0.6f);
+    lbl->setPosition(ccp(-116.5, -9));
+    menu->addChild(lbl);
+
+    lbl = CCLabelBMFont::create("Settings", "goldFont.fnt");
+    lbl->setPosition(ccp(103, 111));
+    lbl->setScale(0.7f);
+    menu->addChild(lbl);
+
+    lbl = CCLabelBMFont::create("Record", "bigFont.fnt");
+    lbl->setPosition(ccp(-161.5, 60));
+    lbl->setScale(0.325f);
+    menu->addChild(lbl);
+
+    lbl = CCLabelBMFont::create("Play", "bigFont.fnt");
+    lbl->setPosition(ccp(-74, 60));
+    lbl->setScale(0.325f);
+    menu->addChild(lbl);
+
+    lbl = CCLabelBMFont::create("X", "chatFont.fnt");
+    lbl->setPosition(ccp(-114.5, -31));
+    lbl->setScale(0.7f);
+    menu->addChild(lbl);
+
+    lbl = CCLabelBMFont::create("M", "chatFont.fnt");
+    lbl->setPosition(ccp(-164, -59));
+    lbl->setScale(0.7f);
+    menu->addChild(lbl);
+
+    lbl = CCLabelBMFont::create("FPS", "chatFont.fnt");
+    lbl->setPosition(ccp(-108.5, -59));
+    lbl->setScale(0.49f);
+    menu->addChild(lbl);
+
+    ButtonSprite* btnSprite = ButtonSprite::create("Save");
+    btnSprite->setScale(0.54f);
+
+    CCMenuItemSpriteExtra* btn = CCMenuItemExt::createSpriteExtra(btnSprite, [](auto) {
+        SaveMacroLayer::open();
+    });
+    btn->setPosition(ccp(-176, 34));
+    menu->addChild(btn);
+
+#ifdef GEODE_IS_DESKTOP
+    btnSprite = ButtonSprite::create("Keybinds");
+#else
+    btnSprite = ButtonSprite::create("Buttons");
+#endif
+    btnSprite->setScale(0.54f);
+
+    btn = CCMenuItemExt::createSpriteExtra(btnSprite, [this](CCMenuItemSpriteExtra* sender) {
+#ifdef GEODE_IS_DESKTOP
+        geode::openKeybindsPopup(std::nullopt, Mod::get());
+#else
+        Interface::openButtonEditor(sender);
+#endif
+    });
+    btn->setPosition(ccp(40, -100));
+    menu->addChild(btn);
+
+    btnSprite = ButtonSprite::create("More Settings");
+    btnSprite->setScale(0.54f);
+
+    btn = CCMenuItemExt::createSpriteExtra(btnSprite, [this](auto) {
+        geode::openSettingsPopup(mod, false);
+    });
+    btn->setPosition(ccp(148, -100));
+    menu->addChild(btn);
+
+    btnSprite = ButtonSprite::create("Load");
+    btnSprite->setScale(0.54f);
+
+    btn = CCMenuItemExt::createSpriteExtra(btnSprite, [this](auto) {
+        LoadMacroLayer::open(static_cast<geode::Popup*>(this), nullptr);
+    });
+    btn->setPosition(ccp(-115, 34));
+    menu->addChild(btn);
+
+    btnSprite = ButtonSprite::create("Edit");
+    btnSprite->setScale(0.54f);
+
+    btn = CCMenuItemExt::createSpriteExtra(btnSprite, [](auto) {
+        MacroEditLayer::open();
+    });
+    btn->setPosition(ccp(-56, 34));
+    menu->addChild(btn);
+
+    widthInput = geode::TextInput::create(60.f, "Width", "chatFont.fnt");
+    widthInput->setPosition(ccp(-157, -31));
+    widthInput->setCommonFilter(geode::CommonFilter::Uint);
+    widthInput->setMaxCharCount(6);
+    widthInput->setString(mod->getSavedValue<std::string>("render_width2"));
+    widthInput->setDelegate(this);
+    widthInput->getInputNode()->setMaxLabelScale(0.7f);
+    widthInput->getInputNode()->setID("render-input");
+    applyBGStyle(widthInput->getBGSprite(), 0.375f, {162.f, 55.f});
+    widthInput->getBGSprite()->setZOrder(29);
+    menu->addChild(widthInput);
+
+    heightInput = geode::TextInput::create(60.f, "Height", "chatFont.fnt");
+    heightInput->setPosition(ccp(-72.5, -31));
+    heightInput->setCommonFilter(geode::CommonFilter::Uint);
+    heightInput->setMaxCharCount(6);
+    heightInput->setString(mod->getSavedValue<std::string>("render_height"));
+    heightInput->setDelegate(this);
+    heightInput->getInputNode()->setMaxLabelScale(0.7f);
+    heightInput->getInputNode()->setID("render-input");
+    applyBGStyle(heightInput->getBGSprite(), 0.375f, {162.f, 55.f});
+    heightInput->getBGSprite()->setZOrder(29);
+    menu->addChild(heightInput);
+
+    bitrateInput = geode::TextInput::create(32.f, "br", "chatFont.fnt");
+    bitrateInput->setPosition(ccp(-185.5, -59));
+    bitrateInput->setCommonFilter(geode::CommonFilter::Uint);
+    bitrateInput->setMaxCharCount(6);
+    bitrateInput->getInputNode()->setMaxLabelScale(0.7f);
+    bitrateInput->setString(mod->getSavedValue<std::string>("render_bitrate"));
+    bitrateInput->setDelegate(this);
+    applyBGStyle(bitrateInput->getBGSprite(), 0.375f, {82.f, 55.f});
+    bitrateInput->getBGSprite()->setZOrder(29);
+    menu->addChild(bitrateInput);
+
+    CCSprite* emptyBtn = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");
+    emptyBtn->setScale(0.67f);
+
+    CCSprite* folderIcon = CCSprite::createWithSpriteFrameName("folderIcon_001.png");
+    folderIcon->setPosition(emptyBtn->getContentSize() / 2);
+    folderIcon->setScale(0.7f);
+    emptyBtn->addChild(folderIcon);
+
+    btn = CCMenuItemExt::createSpriteExtra(emptyBtn, [](auto) {
+        RenderPresetsLayer::create()->show();
+    });
+    btn->setPosition(ccp(-177.5, -97));
+    menu->addChild(btn);
+
+    CCSprite* spr = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png");
+    spr->setScale(0.65f);
+
+    btn = CCMenuItemExt::createSpriteExtra(spr, [](auto) {
+        RenderSettingsLayer::create()->show();
+    });
+    btn->setPosition(ccp(-129.5, -97));
+    menu->addChild(btn);
+
+    codecInput = geode::TextInput::create(79.f, "Codec", "chatFont.fnt");
+    codecInput->setPosition(ccp(-60.7f, -62.f));
+    codecInput->setScale(0.75f);
+    codecInput->getInputNode()->setMaxLabelScale(0.7f / 0.75f);
+    codecInput->getInputNode()->m_textLabel->setScale(0.7f / 0.75f);
+    codecInput->getInputNode()->setMaxLabelWidth(74.f);
+    codecInput->setFilter("0123456789abcdefghijklmnopqrstuvwxyz-_.\"\\/");
+    codecInput->setString(mod->getSavedValue<std::string>("render_codec"));
+    codecInput->setDelegate(this);
+    applyBGStyle(codecInput->getBGSprite(), 0.375f / 0.75f, {167.f, 55.f});
+    codecInput->getBGSprite()->setZOrder(29);
+    menu->addChild(codecInput);
+
+    fpsInput = geode::TextInput::create(32.f, "FPS", "chatFont.fnt");
+    fpsInput->setPosition(ccp(-133, -59));
+    fpsInput->setCommonFilter(geode::CommonFilter::Uint);
+    fpsInput->setString(mod->getSavedValue<std::string>("render_fps"));
+    fpsInput->setDelegate(this);
+    fpsInput->getInputNode()->setMaxLabelScale(0.7f);
+    applyBGStyle(fpsInput->getBGSprite(), 0.375f, {82.f, 55.f});
+    fpsInput->getBGSprite()->setZOrder(29);
+    menu->addChild(fpsInput);
+
+#ifndef GEODE_IS_IOS
+    ButtonSprite* spriteOn2 = ButtonSprite::create("Stop");
+    spriteOn2->setScale(0.74f);
+    ButtonSprite* spriteOff2 = ButtonSprite::create("Start");
+    spriteOff2->setScale(0.74f);
+
+    renderToggle = CCMenuItemExt::createToggler(spriteOn2, spriteOff2, [this](auto sender) {
+#ifndef GEODE_IS_IOS
+        if (!Renderer::toggle())
+            static_cast<CCMenuItemToggler*>(sender)->toggle(true);
+#else
+        FLAlertLayer::create("Info",
+                             "Rendering is <cr>not supported</c> on your platform "
+                             "due to <cl>technical limitations</c>.",
+                             "OK")
+            ->show();
+#endif
+    });
+    renderToggle->toggle(g.renderer.recording);
+    renderToggle->setPosition(ccp(-65.5, -100));
+    menu->addChild(renderToggle);
+#else
+    ButtonSprite* spriteOn2 = ButtonSprite::create("N/A");
+    spriteOn2->setScale(0.74f);
+    ButtonSprite* spriteOff2 = ButtonSprite::create("N/A");
+    spriteOff2->setScale(0.74f);
+
+    renderToggle = CCMenuItemExt::createToggler(spriteOff2, spriteOn2, [](auto) {
+        FLAlertLayer::create("Info",
+                             "Rendering is <cr>not supported</c> on your platform "
+                             "due to <cl>technical limitations</c>.",
+                             "OK")
+            ->show();
+    });
+    renderToggle->setPosition(ccp(-65.5, -100));
+    menu->addChild(renderToggle);
+#endif
+
+    spr = CCSprite::createWithSpriteFrameName("GJ_infoIcon_001.png");
+    spr->setScale(0.65f);
+    btn = CCMenuItemExt::createSpriteExtra(spr, [](auto) {
+        MacroInfoLayer::create()->show();
+    });
+    btn->setPosition(ccp(-36, 107));
+    menu->addChild(btn);
+
+    spr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+    spr->setScale(0.58f);
+    btn = CCMenuItemExt::createSpriteExtra(spr, [this](auto sender) {
+        auto& g2 = Global::get();
+        g2.currentPage += static_cast<CCNode*>(sender)->getID() == "page-left" ? -1 : 1;
+        if (g2.currentPage == -1)
+            g2.currentPage = settings.size() - 1;
+        else if (g2.currentPage == settings.size())
+            g2.currentPage = 0;
+        goToSettingsPage(g2.currentPage);
+    });
+    btn->setPosition(ccp(-5, 0));
+    btn->setID("page-left");
+    menu->addChild(btn);
+
+    spr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+    spr->setScale(0.58f);
+    spr->setScaleX(-0.58f);
+    btn = CCMenuItemExt::createSpriteExtra(spr, [this](auto sender) {
+        auto& g2 = Global::get();
+        g2.currentPage += static_cast<CCNode*>(sender)->getID() == "page-left" ? -1 : 1;
+        if (g2.currentPage == -1)
+            g2.currentPage = settings.size() - 1;
+        else if (g2.currentPage == settings.size())
+            g2.currentPage = 0;
+        goToSettingsPage(g2.currentPage);
+    });
+    btn->setPosition(ccp(209, 4.3));
+    btn->setContentSize({26, 32.4});
+    menu->addChild(btn);
+    static_cast<CCNode*>(btn->getChildren()->objectAtIndex(0))->setPositionX(13);
+
+    for (int i = 0; i < 7; i++) {
+        CCLabelBMFont* lbl = CCLabelBMFont::create("_______________________", "chatFont.fnt");
+        lbl->setPosition(ccp(103, 97 - (i * 29)));
+        lbl->setColor(ccc3(0, 0, 0));
+        lbl->setOpacity(80);
+        menu->addChild(lbl);
+    }
+
+    if (!mod->getSettingValue<bool>("restore_page"))
+        g.currentPage = 0;
+
+    goToSettingsPage(g.currentPage);
+
+    CCSprite* dickordSpr = CCSprite::createWithSpriteFrameName("gj_discordIcon_001.png");
+    dickordSpr->setScale(0.9f);
+    CCMenuItemSpriteExtra* dickordBtn = CCMenuItemExt::createSpriteExtra(dickordSpr, [](auto) {
+        geode::createQuickPopup(
+            "Discord",
+            "Join the <cb>Discord</c> server?\n(<cl>discord.gg/w6yvdzVzBd</c>).",
+            "No",
+            "Yes",
+            [](auto, bool btn2) {
+                if (btn2)
+                    geode::utils::web::openLinkInBrowser("https://discord.gg/w6yvdzVzBd");
+            });
+    });
+    dickordBtn->setPosition(
+        (CCDirector::sharedDirector()->getWinSize() / 2 - m_size / 2 + ccp(-16, 16)));
+    m_buttonMenu->addChild(dickordBtn);
+
+    if (!Mod::get()->setSavedValue<bool>("dickord", true))
+        dickordSpr->runAction(CCSequence::create(CCScaleTo::create(0.25f, 1.5f),
+                                                 CCRotateTo::create(0.25f, 90),
+                                                 CCRotateTo::create(0.25f, 180),
+                                                 CCRotateTo::create(0.25f, 270),
+                                                 CCRotateTo::create(0.25f, 0),
+                                                 CCScaleTo::create(0.25f, 0.9f),
+                                                 nullptr));
+
+    return true;
+}
+
+void RecordLayer::setToggleMember(CCMenuItemToggler* toggle, std::string id) {
+    auto& g = Global::get();
+    if (id == "macro_speedhack_enabled")
+        speedhackToggle = toggle;
+    if (id == "macro_show_trajectory")
+        trajectoryToggle = toggle;
+    if (id == "macro_noclip")
+        noclipToggle = toggle;
+    if (id == "macro_frame_stepper")
+        frameStepperToggle = toggle;
+    if (id == "macro_tps_enabled")
+        tpsToggle = toggle;
+    if (id == "macro_always_practice_fixes")
+        g.alwaysPracticeFixes = toggle->isToggled();
+}
+
+void RecordLayer::loadSetting(RecordSetting const& sett, float yPos) {
+    CCLabelBMFont* lbl = CCLabelBMFont::create(sett.name.c_str(), "bigFont.fnt");
+    lbl->setPosition(ccp(19.f, yPos));
+    lbl->setAnchorPoint({0, 0.5});
+    lbl->setOpacity(200);
+    lbl->setScale(sett.labelScale);
+
+    nodes.push_back(static_cast<CCNode*>(lbl));
+    menu->addChild(lbl);
+
+    float toggleScale = 0.555f;
+
+    CCMenuItemToggler* toggle =
+        CCMenuItemExt::createTogglerWithStandardSprites(1.f, [this](auto sender) {
+            CCMenuItemToggler* toggle = static_cast<CCMenuItemToggler*>(sender);
+            std::string id = toggle->getID();
+            auto& g = Global::get();
+            mod = g.mod;
+
+            bool value = !toggle->isToggled();
+            g.mod->setSavedValue(id, value);
+
+            if (id == "macro_seed_enabled")
+                g.seedEnabled = value;
+            if (id == "macro_speedhack_enabled")
+                g.speedhackEnabled = value;
+            if (id == "macro_speedhack_audio")
+                g.speedhackAudio = value;
+            if (id == "p2_input_mirror")
+                g.p2mirror = value;
+            if (id == "clickbot_enabled")
+                g.clickbotEnabled = value;
+            if (id == "clickbot_playing_only")
+                g.clickbotOnlyPlaying = value;
+            if (id == "clickbot_holding_only")
+                g.clickbotOnlyHolding = value;
+            if (id == "macro_tps_enabled")
+                g.setTpsEnabled(value);
+            if (id == "autoclicker_enabled")
+                g.autoclicker = value;
+            if (id == "macro_always_practice_fixes")
+                g.alwaysPracticeFixes = value;
+            if (id == "disable_shaders")
+                g.disableShaders = value;
+            if (id == "macro_auto_save")
+                g.autosaveEnabled = value;
+
+            if (id == "macro_show_trajectory") {
+                g.showTrajectory = value;
+                if (!value)
+                    ShowTrajectory::trajectoryOff();
+            }
+
+            if (id == "macro_coin_finder") {
+                g.coinFinder = value;
+                if (!value)
+                    CoinFinder::finderOff();
+            }
+
+            if (id == "macro_show_frame_label") {
+                g.frameLabel = value;
+                Interface::updateLabels();
+            }
+
+            if (id == "macro_frame_stepper") {
+                g.frameStepper = value;
+                Interface::updateButtons();
+            }
+
+            if (id == "clickbot_enabled" || id == "clickbot_playing_only")
+                Clickbot::updateSounds();
+
+            if (id == "macro_hide_recording_label" || id == "macro_hide_playing_label" ||
+                id == "render_hide_labels")
+                Interface::updateLabels();
+
+            if (id == "macro_hide_speedhack" || id == "macro_hide_stepper" ||
+                id == "macro_always_show_buttons")
+                Interface::updateButtons();
+
+            if (id == "menu_show_button") {
+                PlayLayer* pl = PlayLayer::get();
+                if (!pl || !pl->m_isPaused)
+                    return;
+
+                if (PauseLayer* layer = Utils::getPauseLayer()) {
+                    layer->onResume(nullptr);
+                    PlayLayer::get()->pauseGame(false);
+                    this->onClose(nullptr);
+                    RecordLayer::openMenu(true);
+                }
+
+                if (!value)
+                    Notification::create("qBot Button is disabled.", NotificationIcon::Warning)
+                        ->show();
+            }
+        });
+    toggle->setPosition(ccp(175, yPos));
+    toggle->setScale(toggleScale);
+    toggle->toggle(mod->getSavedValue<bool>(sett.id));
+    toggle->setID(sett.id.c_str());
+
+    nodes.push_back(static_cast<CCNode*>(toggle));
+    menu->addChild(toggle);
+
+    setToggleMember(toggle, sett.id);
+
+    switch (sett.input) {
+    case InputType::None:
+        break;
+
+    case InputType::Settings: {
+        CCSprite* spr = CCSprite::createWithSpriteFrameName("GJ_optionsBtn_001.png");
+        spr->setScale(0.41f);
+        spr->setOpacity(215);
+
+        CCMenuItemSpriteExtra* btn = CCMenuItemExt::createSpriteExtra(spr, sett.callback);
+        btn->setPosition(ccp(138, yPos));
+
+        nodes.push_back(static_cast<CCNode*>(btn));
+        menu->addChild(btn);
+        break;
+    }
+
+    case InputType::Autosave: {
+        CCSprite* emptyBtn = CCSprite::createWithSpriteFrameName("GJ_plainBtn_001.png");
+        emptyBtn->setScale(0.469f);
+
+        CCSprite* folderIcon = CCSprite::createWithSpriteFrameName("folderIcon_001.png");
+        folderIcon->setPosition(emptyBtn->getContentSize() / 2);
+        folderIcon->setScale(0.7f);
+        emptyBtn->addChild(folderIcon);
+
+        CCMenuItemSpriteExtra* btn = CCMenuItemExt::createSpriteExtra(emptyBtn, [this](auto) {
+#ifdef GEODE_IS_IOS
+            std::filesystem::path path = Mod::get()->getSaveDir() / "autosaves";
+#else
+                std::filesystem::path path =
+                    Mod::get()->getSettingValue<std::filesystem::path>("autosaves_folder");
+#endif
+            if (std::filesystem::exists(path))
+                LoadMacroLayer::open(static_cast<geode::Popup*>(this), nullptr, true);
+            else
+                FLAlertLayer::create("Error", "There was an error getting the folder. ID: 5", "OK")
+                    ->show();
+        });
+        btn->setPosition(ccp(147, yPos));
+
+        nodes.push_back(static_cast<CCNode*>(btn));
+        menu->addChild(btn);
+        break;
+    }
+
+    case InputType::Speedhack: {
+        speedhackInput = geode::TextInput::create(32.f, "SH", "chatFont.fnt");
+        speedhackInput->setPosition(ccp(127.5f, yPos));
+        speedhackInput->setFilter("0123456789.");
+        speedhackInput->setMaxCharCount(6);
+        speedhackInput->setString(mod->getSavedValue<std::string>("macro_speedhack"));
+        speedhackInput->setDelegate(this);
+        speedhackInput->getInputNode()->setMaxLabelWidth(30.f);
+        speedhackInput->getInputNode()->setMaxLabelLength(6);
+        speedhackInput->getInputNode()->setMaxLabelScale(0.7f);
+        applyBGStyle(speedhackInput->getBGSprite(), 0.355f, {100.f, 55.f});
+        speedhackInput->getBGSprite()->setZOrder(29);
+
+        nodes.push_back(static_cast<CCNode*>(speedhackInput));
+        menu->addChild(speedhackInput);
+        break;
+    }
+
+    case InputType::Tps: {
+        tpsInput = geode::TextInput::create(32.f, "tps", "chatFont.fnt");
+        tpsInput->setPosition(ccp(133.5f, yPos));
+        tpsInput->setFilter("0123456789");
+        tpsInput->setMaxCharCount(9);
+        tpsInput->setString(fmt::format(
+            "{}", (long long)std::llround(Mod::get()->getSavedValue<double>("macro_tps"))));
+        tpsInput->setDelegate(this);
+        tpsInput->getInputNode()->setMaxLabelWidth(30.f);
+        tpsInput->getInputNode()->setMaxLabelLength(9);
+        tpsInput->getInputNode()->setMaxLabelScale(0.7f);
+        applyBGStyle(tpsInput->getBGSprite(), 0.355f, {100.f, 55.f});
+        tpsInput->getBGSprite()->setZOrder(29);
+        tpsBg = tpsInput->getBGSprite();
+
+        nodes.push_back(static_cast<CCNode*>(tpsInput));
+        menu->addChild(tpsInput);
+        break;
+    }
+
+    case InputType::Seed: {
+        seedInput = geode::TextInput::create(85.f, "Seed", "chatFont.fnt");
+        seedInput->setPosition(ccp(109.5f, yPos));
+        seedInput->setCommonFilter(geode::CommonFilter::Uint);
+        seedInput->setMaxCharCount(20);
+        seedInput->setString(mod->getSavedValue<std::string>("macro_seed"));
+        seedInput->setDelegate(this);
+        seedInput->getInputNode()->setMaxLabelWidth(70.f);
+        seedInput->getInputNode()->setMaxLabelLength(20);
+        seedInput->getInputNode()->setMaxLabelScale(0.7f);
+        applyBGStyle(seedInput->getBGSprite(), 0.355f, {258.f, 55.f});
+        seedInput->getBGSprite()->setZOrder(29);
+
+        nodes.push_back(static_cast<CCNode*>(seedInput));
+        menu->addChild(seedInput);
+        break;
+    }
+
+    case InputType::Respawn: {
+        respawnInput = geode::TextInput::create(32.f, "sec", "chatFont.fnt");
+        respawnInput->setPosition(ccp(127.5f, yPos));
+        respawnInput->setFilter("0123456789.");
+        respawnInput->setMaxCharCount(4);
+        respawnInput->setString(fmt::format("{:.2}", mod->getSavedValue<double>("respawn_time")));
+        respawnInput->setDelegate(this);
+        respawnInput->getInputNode()->setMaxLabelWidth(30.f);
+        respawnInput->getInputNode()->setMaxLabelLength(4);
+        respawnInput->getInputNode()->setMaxLabelScale(0.7f);
+        applyBGStyle(respawnInput->getBGSprite(), 0.355f, {100.f, 55.f});
+        respawnInput->getBGSprite()->setZOrder(29);
+
+        nodes.push_back(static_cast<CCNode*>(respawnInput));
+        menu->addChild(respawnInput);
+        break;
+    }
+    }
+}
+
+void RecordLayer::goToSettingsPage(int page) {
+    checkSpeedhack();
+
+    for (size_t i = 0; i < nodes.size(); i++)
+        nodes[i]->removeFromParentAndCleanup(false);
+
+    nodes.clear();
+
+    speedhackToggle = nullptr;
+    frameStepperToggle = nullptr;
+    trajectoryToggle = nullptr;
+    noclipToggle = nullptr;
+    tpsToggle = nullptr;
+
+    speedhackInput = nullptr;
+    respawnInput = nullptr;
+    seedInput = nullptr;
+    tpsInput = nullptr;
+    tpsBg = nullptr;
+
+    for (size_t i = 0; i < 6; i++)
+        loadSetting(settings[page][i], ySettingPositions[i]);
+
+    updateDots();
+    updateTPS();
+
+    Mod::get()->setSavedValue("current_page", page);
+}
+
+void RecordLayer::updateTPS() {
+    if (!tpsInput || !tpsToggle || !tpsBg)
+        return;
+    auto& g = Global::get();
+
+    tpsToggle->toggle(g.tpsEnabled);
+    tpsInput->setString(
+        fmt::format("{}", (long long)std::llround(Mod::get()->getSavedValue<double>("macro_tps"))));
+
+    CCTextInputNode* tpsRaw = tpsInput->getInputNode();
+
+    if (g.state == state::none || g.macro.inputs.empty()) {
+        if (CCMenuItemSpriteExtra* b = tpsToggle->getChildByType<CCMenuItemSpriteExtra>(0))
+            if (CCSprite* spr = b->getChildByType<CCSprite>(0))
+                spr->setOpacity(255);
+        if (CCMenuItemSpriteExtra* b = tpsToggle->getChildByType<CCMenuItemSpriteExtra>(1))
+            if (CCSprite* spr = b->getChildByType<CCSprite>(0))
+                spr->setOpacity(255);
+
+        tpsInput->getInputNode()->setID("");
+        tpsBg->setOpacity(75);
+        tpsToggle->setEnabled(true);
+        tpsRaw->m_textLabel->setOpacity(255);
+
+        tpsRaw->detachWithIME();
+        tpsRaw->onClickTrackNode(false);
+        tpsRaw->m_cursor->setVisible(false);
+    } else {
+        if (CCMenuItemSpriteExtra* b = tpsToggle->getChildByType<CCMenuItemSpriteExtra>(0))
+            if (CCSprite* spr = b->getChildByType<CCSprite>(0))
+                spr->setOpacity(120);
+        if (CCMenuItemSpriteExtra* b = tpsToggle->getChildByType<CCMenuItemSpriteExtra>(1))
+            if (CCSprite* spr = b->getChildByType<CCSprite>(0))
+                spr->setOpacity(120);
+
+        tpsBg->setOpacity(30);
+        tpsToggle->setEnabled(false);
+        tpsRaw->m_textLabel->setOpacity(120);
+
+        tpsRaw->detachWithIME();
+        tpsRaw->onClickTrackNode(false);
+        tpsRaw->m_cursor->setVisible(false);
+    }
+}
